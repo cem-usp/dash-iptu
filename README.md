@@ -38,8 +38,63 @@ Para subir uma versão do Dash utilize o Docker:
 
 ```
 docker build -t dash-iptu .
-docker run -p 8050:8050 -v /home/ubuntu/dash-iptu:/opt/app -d --restart unless-stopped --name dash-iptu dash-iptu
+docker run -p 127.0.0.1:8050:8050 -v /home/ubuntu/dash-iptu:/opt/app -d --restart unless-stopped --name dash-iptu dash-iptu
 ```
+
+A porta 8050 fica acessível apenas dentro da VM (`127.0.0.1`); o acesso externo é feito pelo domínio, através do proxy reverso descrito abaixo. Para testar localmente fora da VM, use `-p 8050:8050`.
+
+## Domínio e HTTPS (proxy reverso com Caddy)
+
+O domínio `dashiptu.centrodametropole.fflch.usp.br` (e `www.`) aponta para o IP público da VM (200.144.244.157), concedido pela FFLCH em [dns.fflch.usp.br](https://dns.fflch.usp.br/domains). Como o DNS não indica porta, o [Caddy](https://caddyserver.com/) escuta nas portas 80/443 e repassa as requisições para o container na 8050, emitindo e renovando automaticamente o certificado HTTPS da Let's Encrypt.
+
+Instalação na VM (Ubuntu 24.04):
+
+```
+sudo apt install -y caddy
+```
+
+`/etc/caddy/Caddyfile`:
+
+```
+{
+	admin 127.0.0.1:2019
+	cert_issuer acme
+}
+
+dashiptu.centrodametropole.fflch.usp.br, www.dashiptu.centrodametropole.fflch.usp.br {
+	reverse_proxy 127.0.0.1:8050
+}
+```
+
+- `cert_issuer acme`: usa apenas a Let's Encrypt. A versão do Caddy no apt tenta o ZeroSSL como alternativa, que falha (`caddy_legacy_user_removed`).
+- `admin 127.0.0.1:2019`: evita que o Caddy precise do DNS local para iniciar (resolver `localhost`).
+
+Para que o Caddy volte sozinho se falhar ao iniciar (por exemplo, quando a atualização automática do Ubuntu reinicia serviços ao mesmo tempo), crie `/etc/systemd/system/caddy.service.d/restart.conf`:
+
+```
+[Unit]
+StartLimitIntervalSec=0
+
+[Service]
+Restart=on-failure
+RestartSec=5s
+```
+
+E aplique:
+
+```
+sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+sudo systemctl daemon-reload
+sudo systemctl restart caddy
+sudo journalctl -u caddy -n 50 --no-pager   # acompanhar a emissão do certificado
+```
+
+No painel da nuvem, a VM precisa de regras de **Firewall** (origem `0.0.0.0/0`, TCP) e de **Port Forwarding** para as portas **80** e **443**. A origem deve ser qualquer uma, pois a Let's Encrypt valida o domínio a partir de servidores fora da USP. A porta 8050 não precisa mais estar aberta.
+
+Problemas comuns na emissão do certificado (`journalctl -u caddy`):
+
+- `NXDOMAIN`: o domínio ainda não é visível fora da USP. Dentro da rede USP ele resolve antes; confira com `dig @8.8.8.8 dashiptu.centrodametropole.fflch.usp.br`. Não é preciso fazer nada: o Caddy tenta de novo sozinho.
+- `timeout` / `connection refused`: as portas 80/443 estão bloqueadas no painel da nuvem.
 
 ## Máquina Virtual
 
